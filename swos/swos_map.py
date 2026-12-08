@@ -30,6 +30,7 @@ SWOS_FIELD_MAP = FieldMap(
 
     # System fields (sys.b)
     system_uptime="upt",
+    system_uptime_scale=100,  # Web UI: {n:"Uptime",scale:100,id:"upt"}
     system_current_ip="cip",
     system_mac="mac",
     system_serial="sid",
@@ -56,13 +57,15 @@ SWOS_FIELD_MAP = FieldMap(
     port_auto_neg="an",
     port_duplex_config="dpxc",
     port_duplex_status="dpx",
-    port_link_status=None,  # SwOS uses 'lnk' bitmask instead of status array
     port_link_up="lnk",
+    port_link_paused="paus",
     port_speed="spd",
     port_speed_config="spdc",
+    # Same list in every full SwOS reference in webui_reference/
+    port_speed_names=('10M', '100M', '1G', '10G', '5G', '2.5G', '40G'),
     port_flow_tx="fctc",
     port_flow_rx="fctr",
-    port_uptime=None,  # SwOS Lite only
+    port_last_link_change=None,  # SwOS Lite only
     port_count="prt",  # Explicit field in SwOS
     port_sfp_count="sfp",
     port_sfp_offset="sfpo",

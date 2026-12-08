@@ -145,7 +145,7 @@ def get_system_info(url: str, username: str, password: str) -> dict:
         'serial_number': decode_hex_string(get_field(data, fm, 'system_serial') or ''),
         'version': decode_hex_string(get_field(data, fm, 'system_version') or ''),
         'model': decode_hex_string(get_field(data, fm, 'system_model') or ''),
-        'uptime': get_field(data, fm, 'system_uptime') or 0,
+        'uptime': (get_field(data, fm, 'system_uptime') or 0) // fm.system_uptime_scale,
         'current_ip': current_ip_str,
 
         # Writable fields
@@ -340,10 +340,12 @@ def get_links(url: str, username: str, password: str) -> List[dict]:
         - port_name: Port name
         - enabled: Port enabled (boolean)
         - auto_negotiation: Auto-negotiation enabled (boolean)
-        - link_status: 'link on', 'no link', or status string
+        - link_status: 'link on', 'no link', or 'link paused'
         - link_up: Link is up (boolean)
         - full_duplex: Full duplex mode (boolean)
-        - uptime: Port uptime in seconds (SwOS Lite only)
+        - speed: Actual speed ('1G', '10G', ...) or 'down' with no link
+        - last_link_change: Raw value recorded at the last link change
+          (SwOS Lite only; units unknown, not an uptime)
     """
     adapter = _get_adapter(url, username, password)
     data = adapter.get('link')
@@ -354,36 +356,10 @@ def get_links(url: str, username: str, password: str) -> List[dict]:
     auto_neg_mask = get_field(data, fm, 'port_auto_neg') or 0
     link_up_mask = get_field(data, fm, 'port_link_up') or 0
     full_duplex_mask = get_field(data, fm, 'port_duplex_status') or 0
+    paused_mask = get_field(data, fm, 'port_link_paused') or 0
     speed_array = get_field(data, fm, 'port_speed') or []
-
-    # Link status handling differs between platforms
-    link_status_array = get_field(data, fm, 'port_link_status')  # SwOS Lite uses array
-    uptime_array = get_field(data, fm, 'port_uptime')  # SwOS Lite only
-
-    # SwOS Lite link status mapping
-    link_status_map = {
-        0x02: 'link on',
-        0x07: 'no link',
-    }
-
-    # Speed mapping (confirmed codes from real devices: CRS305, CRS326, CSS610)
-    # 0x03=1G, 0x05=2.5G, 0x07=10G confirmed
-    speed_map = {
-        0: 'down',
-        1: '10M',
-        2: '100M',
-        3: '1G',
-        4: '5G',      # Estimated (between 2.5G and 10G)
-        5: '2.5G',    # Confirmed from CRS326
-        6: '10G',     # Alternate code (estimated)
-        7: '10G',     # Confirmed from CRS305/CRS326
-        8: '25G',     # Estimated
-        9: '40G',     # Estimated
-        10: '50G',    # Estimated
-        11: '100G',   # Estimated
-        12: '200G',   # Estimated
-        13: '400G',   # Estimated
-    }
+    last_change_array = get_field(data, fm, 'port_last_link_change')  # SwOS Lite only
+    speed_names = fm.port_speed_names
 
     ports = []
     for i in range(len(port_names)):
@@ -396,25 +372,28 @@ def get_links(url: str, username: str, password: str) -> List[dict]:
             'full_duplex': bool(full_duplex_mask & (1 << i)),
         }
 
-        # Add speed
-        if speed_array and i < len(speed_array):
-            speed_code = speed_array[i]
-            port_info['speed'] = speed_map.get(speed_code, f'{speed_code}')
+        # Speed: the actual speed code indexes the web UI's speed list.
+        # A port with no link reports a code past the end of the list.
+        if not port_info['link_up']:
+            port_info['speed'] = 'down'
+        elif i < len(speed_array) and speed_array[i] < len(speed_names):
+            port_info['speed'] = speed_names[speed_array[i]]
+        elif i < len(speed_array):
+            port_info['speed'] = f'Unknown(0x{speed_array[i]:02x})'
         else:
             port_info['speed'] = 'unknown'
 
-        # Add link status
-        if link_status_array and i < len(link_status_array):
-            # SwOS Lite format
-            status_code = link_status_array[i]
-            port_info['link_status'] = link_status_map.get(status_code, f'Unknown(0x{status_code:02x})')
+        # Link status, as the web UI derives it from the link and pause bits
+        if not port_info['link_up']:
+            port_info['link_status'] = 'no link'
+        elif paused_mask & (1 << i):
+            port_info['link_status'] = 'link paused'
         else:
-            # SwOS format - derive from link_up
-            port_info['link_status'] = 'link on' if port_info['link_up'] else 'no link'
+            port_info['link_status'] = 'link on'
 
-        # Add uptime if available (SwOS Lite)
-        if uptime_array and i < len(uptime_array):
-            port_info['uptime'] = uptime_array[i]
+        # Raw value recorded at the last link change (SwOS Lite only)
+        if last_change_array and i < len(last_change_array):
+            port_info['last_link_change'] = last_change_array[i]
 
         ports.append(port_info)
 
@@ -507,8 +486,10 @@ def get_poe(url: str, username: str, password: str) -> List[dict]:
     lldp_power = get_field(data, fm, 'poe_lldp_power') or []  # in 0.1W
     poe_standard = get_field(data, fm, 'poe_standard') or []  # SwOS only
 
+    # poe.b has an entry for every port, SFP ports included; only report
+    # the PoE-capable ports, as the web UI does
     ports = []
-    for i in range(len(poe_modes)):
+    for i in range(adapter.get_poe_port_count(data)):
         port_info = {
             'port_number': i + 1,
             'poe_mode': poe_mode_map.get(poe_modes[i], f'Unknown(0x{poe_modes[i]:02x})'),
@@ -822,7 +803,7 @@ def set_port_config(url, username, password, port_number, name=None, enabled=Non
         fm.port_enabled: data[fm.port_enabled],
         fm.port_names: data[fm.port_names],
         fm.port_auto_neg: data[fm.port_auto_neg],
-        fm.port_speed: data[fm.port_speed],
+        fm.port_speed_config: data[fm.port_speed_config],  # not the read-only actual speed
         fm.port_duplex_config: data[fm.port_duplex_config],
         fm.port_flow_tx: data[fm.port_flow_tx],
         fm.port_flow_rx: data[fm.port_flow_rx]
@@ -860,15 +841,14 @@ def set_poe_config(url, username, password, port_number, mode=None, priority=Non
     if not adapter.has_poe():
         raise ValueError("This device does not support PoE")
 
-    # Get current PoE configuration
-    current = get_poe(url, username, password)
-    port_idx = port_number - 1
-
-    if port_idx >= len(current):
-        raise ValueError(f"Invalid port number: {port_number}")
-
     # Get raw data for modification
     data = adapter.get('poe')
+    poe_port_count = adapter.get_poe_port_count(data)
+    port_idx = port_number - 1
+
+    if not (0 <= port_idx < poe_port_count):
+        raise ValueError(f"Invalid PoE port number: {port_number} "
+                         f"(PoE ports are 1-{poe_port_count})")
 
     # Update the specific port
     if mode is not None:
@@ -884,25 +864,18 @@ def set_poe_config(url, username, password, port_number, mode=None, priority=Non
 
     if lldp_enabled is not None:
         lldp_mask = data.get(fm.poe_lldp, 0)
-        # LLDP field is a bitmask for PoE ports
-        # PoE-capable ports are typically the first N ports (e.g., 8 for CSS610-8P-2S+)
-        MAX_POE_PORTS = len(data[fm.poe_mode])
-        if port_idx >= MAX_POE_PORTS:
-            raise ValueError(f"Port {port_number} does not support PoE LLDP (only ports 1-{MAX_POE_PORTS} support PoE/LLDP)")
-
         if lldp_enabled:
             lldp_mask |= (1 << port_idx)  # Set bit
         else:
             lldp_mask &= ~(1 << port_idx)  # Clear bit
         data[fm.poe_lldp] = lldp_mask
 
-    # Build POST body - only send writable fields for PoE ports
-    # Only include PoE-capable ports in arrays
-    MAX_POE_PORTS = len(data[fm.poe_mode])
+    # Build POST body - only writable fields, and only the PoE-capable ports
+    # (poe.b returns every port; the web UI sends just the PoE ones)
     writable_data = {
-        fm.poe_mode: data[fm.poe_mode][:MAX_POE_PORTS],
-        fm.poe_priority: data[fm.poe_priority][:MAX_POE_PORTS],
-        fm.poe_voltage: data[fm.poe_voltage][:MAX_POE_PORTS],
+        fm.poe_mode: data[fm.poe_mode][:poe_port_count],
+        fm.poe_priority: data[fm.poe_priority][:poe_port_count],
+        fm.poe_voltage: data[fm.poe_voltage][:poe_port_count],
         fm.poe_lldp: data[fm.poe_lldp]
     }
     post_data = build_post_data(writable_data)

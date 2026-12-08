@@ -39,6 +39,8 @@ class FieldMap:
 
     # System fields (sys.b)
     system_uptime: str = ""
+    # Divide the raw uptime by this to get seconds (SwOS reports 1/100 s)
+    system_uptime_scale: int = 1
     system_current_ip: str = ""
     system_mac: str = ""
     system_serial: str = ""
@@ -64,13 +66,18 @@ class FieldMap:
     port_auto_neg: str = ""
     port_duplex_config: str = ""
     port_duplex_status: str = ""
-    port_link_status: str = ""  # Different formats between platforms
-    port_link_up: str = ""
-    port_speed: str = ""
-    port_speed_config: Optional[str] = None  # SwOS only
+    port_link_up: str = ""  # Bitmask: link up
+    port_link_paused: Optional[str] = None  # Bitmask: link paused (flow control)
+    port_speed: str = ""  # Actual (negotiated) speed, read-only
+    port_speed_config: str = ""  # Configured speed, used when auto-neg is off
+    # Speed names, indexed by speed code, exactly as the web UI's speed list.
+    # Codes past the end (e.g. 0x07) are what the switch reports with no link.
+    port_speed_names: tuple = ()
     port_flow_tx: str = ""
     port_flow_rx: str = ""
-    port_uptime: Optional[str] = None  # SwOS Lite only
+    # Value recorded at the last link change (SwOS Lite only). Not shown in
+    # the web UI; units unknown. It does not advance, so it is NOT an uptime.
+    port_last_link_change: Optional[str] = None
     port_count: Optional[str] = None  # SwOS only (explicit field)
     port_sfp_count: Optional[str] = None  # SwOS only
     port_sfp_offset: Optional[str] = None  # SwOS only

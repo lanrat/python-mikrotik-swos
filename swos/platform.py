@@ -6,6 +6,7 @@ Provides automatic platform detection and a unified interface for
 interacting with both SwOS and SwOS Lite devices.
 """
 
+import re
 import requests
 from requests.auth import HTTPDigestAuth
 from typing import Optional
@@ -273,6 +274,39 @@ class PlatformAdapter:
                 # Default fallback
                 self._port_count = 10
         return self._port_count
+
+    def get_poe_port_count(self, poe_data: dict) -> int:
+        """
+        Number of PoE-capable ports, i.e. how many rows the web UI's PoE tab
+        shows and how many entries it sends back when saving.
+
+        poe.b returns one entry per switch port, but the SFP ports are not
+        PoE ports and the web UI never sends them:
+        - SwOS: the PoE tab has prt - sfp rows (the copper ports), from link.b
+        - SwOS Lite: the per-model UI hard-codes the count (8 on CSS610-8P-2S+),
+          which matches the 'NP' in the model name
+
+        Args:
+            poe_data: Parsed poe.b response (fallback: its array length)
+
+        Returns:
+            PoE port count
+        """
+        fm = self.field_map
+        array_len = len(poe_data.get(fm.poe_mode) or [])
+
+        if self.platform_type == PlatformType.SWOS:
+            link = self.get('link')
+            prt, sfp = link.get(fm.port_count), link.get(fm.port_sfp_count)
+            if prt and sfp is not None and 0 < prt - sfp <= array_len:
+                return prt - sfp
+        else:
+            model = decode_hex_string(self.get('system').get(fm.system_model) or '')
+            m = re.search(r'-(\d+)P\b', model)
+            if m and 0 < int(m.group(1)) <= array_len:
+                return int(m.group(1))
+
+        return array_len
 
     def has_feature(self, endpoint_name: str) -> bool:
         """

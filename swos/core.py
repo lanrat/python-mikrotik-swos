@@ -163,17 +163,20 @@ def format_post_value(val):
     """
     Format a value for POST request body
 
+    Matches the web UI's serializer, which pads every number (scalar or
+    array element) to an even number of hex digits.
+
     Handles:
     - Arrays: [value, value, ...]
     - Integers/bitmasks: 0xXXXX (even-length hex)
     - Strings: 'hexstring'
     """
     if isinstance(val, list):
-        # For arrays: use 2-digit hex for ints, strings stay as-is
         formatted = []
         for v in val:
             if isinstance(v, int):
-                formatted.append(f'0x{v:02x}')
+                # 2-digit f'{v:02x}' would give odd-length hex for e.g. 0x3e8
+                formatted.append(_format_hex_value(v))
             else:
                 formatted.append(f"'{v}'")
         return '[' + ','.join(formatted) + ']'
